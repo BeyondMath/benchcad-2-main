@@ -353,25 +353,32 @@ def surface_distance(V1: np.ndarray, T1: np.ndarray, V2: np.ndarray, T2: np.ndar
     patterned_ring: 44 of 124,145 vertices), and area weighting gives them
     the weight they have -- none. Degenerate triangles never reach VTK
     (surface_triangles); a mesh with none left raises ValueError."""
-    import vtk
-    from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray, vtk_to_numpy
     T1 = surface_triangles(V1, T1); T2 = surface_triangles(V2, T2)
-
-    def poly(V, T):
-        pts = vtk.vtkPoints(); pts.SetData(numpy_to_vtk(np.ascontiguousarray(V, dtype=np.float64), deep=True))
-        cells = vtk.vtkCellArray()
-        conn = np.hstack([np.full((len(T), 1), 3, dtype=np.int64), np.asarray(T, dtype=np.int64)]).ravel()
-        cells.SetCells(len(T), numpy_to_vtkIdTypeArray(np.ascontiguousarray(conn), deep=True))
-        pd = vtk.vtkPolyData(); pd.SetPoints(pts); pd.SetPolys(cells)
-        return pd
-
-    def one_way(P, surf):
-        f = vtk.vtkImplicitPolyDataDistance(); f.SetInput(surf)
-        ev = f.EvaluateFunction
-        return np.abs(np.fromiter((ev((float(x), float(y), float(z))) for x, y, z in P), dtype=float, count=len(P)))
-    d = np.concatenate([one_way(sample_surface(V1, T1, n, seed), poly(V2, T2)),
-                        one_way(sample_surface(V2, T2, n, seed), poly(V1, T1))])
+    d = np.concatenate([distance_to_surface(sample_surface(V1, T1, n, seed), vtk_surface(V2, T2)),
+                        distance_to_surface(sample_surface(V2, T2, n, seed), vtk_surface(V1, T1))])
     return float(np.percentile(d, 99.9)), float(d.max())
+
+
+def vtk_surface(V: np.ndarray, T: np.ndarray):
+    """The triangle mesh (V, T) as a vtkPolyData. `T` must already be free of
+    degenerate triangles (surface_triangles): VTK dies on them."""
+    import vtk
+    from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
+    pts = vtk.vtkPoints(); pts.SetData(numpy_to_vtk(np.ascontiguousarray(V, dtype=np.float64), deep=True))
+    cells = vtk.vtkCellArray()
+    conn = np.hstack([np.full((len(T), 1), 3, dtype=np.int64), np.asarray(T, dtype=np.int64)]).ravel()
+    cells.SetCells(len(T), numpy_to_vtkIdTypeArray(np.ascontiguousarray(conn), deep=True))
+    pd = vtk.vtkPolyData(); pd.SetPoints(pts); pd.SetPolys(cells)
+    return pd
+
+
+def distance_to_surface(P: np.ndarray, surf) -> np.ndarray:
+    """|distance| from every point of `P` to the vtkPolyData `surf`: VTK's
+    exact point-triangle distance (vtkImplicitPolyDataDistance)."""
+    import vtk
+    f = vtk.vtkImplicitPolyDataDistance(); f.SetInput(surf)
+    ev = f.EvaluateFunction
+    return np.abs(np.fromiter((ev((float(x), float(y), float(z))) for x, y, z in P), dtype=float, count=len(P)))
 
 
 def surface_identity(ref_shape, cand_shape, *, search: bool, frame: str = "own",
@@ -457,14 +464,17 @@ def clip01(x: float) -> float:
     return float(min(1.0, max(0.0, x)))
 
 
-def tessellate(shape, deflection: float):
+def tessellate(shape, deflection: float, angular: float | None = None):
     """(verts[N,3], tris[M,3]) in the STEP's own units -- meshed in the guarded
     worker (envs.geom.meshguard), which raises ``UnmeshableShape`` when the
     mesher does not finish within its CPU budget. On 2026-09-18 a submitted
     wire clip (an invalid swept B-spline) meshed in 64 s at deflection 0.1 and
     never at 0.05, and held a two-part T4 score for 79 minutes; a mesh that
-    does not finish is a bad answer, not a scorer that waits."""
-    return _guarded_tessellate(shape, deflection)
+    does not finish is a bad answer, not a scorer that waits. ``angular``
+    (radians) defaults to the mesher's own, cadquery's 0.1."""
+    if angular is None:
+        return _guarded_tessellate(shape, deflection)
+    return _guarded_tessellate(shape, deflection, angular)
 
 
 def sample_surface(V: np.ndarray, T: np.ndarray, n: int = N_SAMPLES, seed: int = SEED):
