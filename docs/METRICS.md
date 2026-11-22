@@ -194,9 +194,24 @@ record: the share of reference instances whose `p99_mm` is within 0.1, 0.5
 and 1 mm (a missing instance never is), the mean `p99_mm` over the paired
 ones, and the unpaired instances on both sides. On T2 every part is
 supplied, so this is placement alone; on T4 and T5 a modelled part's shape
-error adds to it. `tools/placement_sensitivity.py` measures it beside asm_v1
-on the T2 dev sample (examples/task2/cases/case1), the case's own reference
-with one placement error at a time.
+error adds to it. Measured beside asm_v1 on the T2 dev sample
+(examples/task2/cases/case1), the case's own reference with one placement
+error at a time (`tools/placement_sensitivity.py`). part_13 is the largest type
+(29 % of the volume), part_01 a two-instance type (0.5 %), part_07 a type
+asm_v1 leaves out of its mean (0.14 %):
+
+| change | asm_v1 | part_13's score | part_01's score | instances more than 0.1 mm out | within 0.1 mm |
+|---|---|---|---|---|---|
+| none | 1.000 | 1.000 | 1.000 | none | 26 of 26 |
+| part_13 moved 0.5 mm | 0.788 | 0.989 | 0.529 | part_13 at 0.50 mm | 25 of 26 |
+| part_13 moved 1 mm | 0.600 | 0.956 | 0.222 | part_13 at 1.00 mm | 25 of 26 |
+| part_13 moved 2 mm | 0.492 | 0.918 | 0.131 | part_13 at 2.00 mm | 25 of 26 |
+| part_13 turned 2 degrees about its centre | 0.421 | 0.885 | 0.076 | part_13 at 1.91 mm | 25 of 26 |
+| part_01 moved 1 mm | 0.957 | 0.999 | 0.910 | both part_01 at 1.00 mm | 24 of 26 |
+| part_01 left out | 0.750 | 0.988 | 0.000 | both part_01 missing | 24 of 26 |
+| part_07 left out | 0.906 | 0.997 | 0.828 | part_07 missing | 25 of 26 |
+
+In every row the instances that were not changed read 0.00 mm.
 
 ## The scale rule
 
