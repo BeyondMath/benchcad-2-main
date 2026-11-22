@@ -50,6 +50,12 @@ metric = "part_v1"
 # finds is applied to the candidate before surf_f1 / pix_fg. "expert-fit" would score
 # those two at the delivered pose (no alignment).
 pose_mode = "iou24_aligned"
+# Absolute size (docs/METRICS.md, "The scale rule"): the drawing is
+# dimensioned, so the input pins every size and a part built 10 % small is
+# wrong. part_v1's terms normalise each shape on its own box and cannot see
+# it; the `deviation` block (the surface distance in mm, a diagnostic) is
+# measured at the size delivered.
+scale = "fixed"
 
 # The dev samples: the reference of each scores 1.0 and expected.json records it.
 oracle = "examples/task1"

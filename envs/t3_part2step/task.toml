@@ -36,6 +36,11 @@ orientation = "pinned"
 # and nothing to align, so pose_mode is "expert-fit". The raw 64^3 IoU stays as `iou`.
 metric = "part_v1"
 pose_mode = "expert-fit"
+# Absolute size (docs/METRICS.md, "The scale rule"): the four views are
+# rendered from a mesh normalised into the unit cube, so nothing in the input
+# fixes a size. The `deviation` block scales the part by the ratio of the two
+# longest extents first, as the iou term does, and reads in the reference's mm.
+scale = "free"
 
 # The dev samples: the reference of each scores 1.0 and expected.json records it.
 oracle = "examples/task3"

@@ -36,9 +36,9 @@ def scale_problem(kind: str, given: str, scale: str) -> str | None:
     answer whose overall size was 5 % out scored 0.1398 instead of 1.0.
 
     Assemblies only: the field is read where the two sides share one
-    normaliser, and part_v1 (T1 / T3) already normalises each side on its own
-    longest axis, so a part task's declaration is not consulted and makes no
-    claim.
+    normaliser. part_v1 (T1 / T3) normalises each side on its own longest
+    axis whatever is declared; a part task's declaration decides only the
+    size at which its `deviation` diagnostic measures.
     """
     if scale not in SCALES:
         return f"scale={scale!r} not in {set(SCALES)}"

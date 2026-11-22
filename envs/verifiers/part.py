@@ -52,9 +52,15 @@ def score(case_dir: Path, step: Path, task=None) -> dict:
     if metric != "part_v1":
         raise ValueError(f"unknown metric {metric!r} declared for {case_dir}")
     from envs.common.part_metric import score_part_v1
+    # The deviation block (the surface distance in mm) is recorded beside the
+    # score as a diagnostic. `scale` is the task's declaration of whether its input pins
+    # an absolute size: T1's drawing is dimensioned ("fixed"), T3's views are
+    # rendered from a normalised mesh ("free"). It decides only the deviation
+    # block; part_v1's terms normalise each shape on its own box either way.
     r = score_part_v1(gt, Path(step),
                       orientation=_verify_field(task, "orientation", "pinned"),
-                      pose_mode=_verify_field(task, "pose_mode", "expert-fit"))
+                      pose_mode=_verify_field(task, "pose_mode", "expert-fit"),
+                      deviation=True, scale=_verify_field(task, "scale", "free"))
     return {**out, **r}
 
 

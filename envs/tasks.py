@@ -65,10 +65,11 @@ DEFAULT_AVG_PART_TYPES = "all"
 #   T4      free  -- four-view sheet + highlight sheet + bom.json, no 3-D
 #
 # Read by the ASSEMBLY verifier, where the two sides share one normaliser and
-# it therefore has to be chosen. A part task (T1 / T3) is scale-invariant by
-# construction -- part_v1 normalises each side on its own longest axis
-# (part_metric, frame="own") -- so nothing there consults this field and its
-# default makes no claim about them.
+# it therefore has to be chosen. part_v1's terms (T1 / T3) normalise each side
+# on its own longest axis (part_metric, frame="own") whatever is declared; the
+# part verifier reads the field for the `deviation` block only, the surface
+# distance in mm, a diagnostic. T1 declares "fixed" (its drawing is
+# dimensioned), T3 "free" (its views are renders of a normalised mesh).
 SCALES = ("fixed", "free")
 DEFAULT_SCALE = "fixed"
 

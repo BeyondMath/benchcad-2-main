@@ -132,6 +132,21 @@ FRAMES = ("own", "reference")                # per-shape normalisation | both on
 SOLID_GATE_VERSION = "solid-gate-v2 2026-09-24"   # no solid with positive volume, or an IoU mesh past MAX_TRIANGLES -> 0.0
 VOXEL_VERSION = "voxel-v2 2026-09-22 (128^3; asm_v1 gate 0.1 %)"   # v1: 64^3, gate 0.2 %
 
+# The surface deviation in millimetres (`surface_deviation`, docs/METRICS.md
+# "deviation"): a diagnostic block beside the score, not a term of it. The
+# terms above measure each shape on its own box, in 1/GRID cells or in
+# fractions of the longest extent, so a uniformly scaled part matches exactly
+# and a 1 mm error on a 120 mm part is about one cell. The deviation is the
+# point-to-surface distance between the two parts in the reference's
+# millimetres, at absolute size where the task's input pins one
+# (`[verify] scale = "fixed"`).
+DEV_DEFLECTION = SURF_DEFLECTION   # relative linear deflection, as surf_f1
+DEV_ANGULAR = 0.05                 # rad: the chordal sag on a radius r is r (1 - cos 0.025) = 3.1e-4 r
+DEV_SAMPLES = 20000                # area-weighted samples per side
+DEV_TOLERANCES_MM = (0.05, 0.1, 0.3, 1.0)
+DEVIATION_VERSION = "dev-v1 2026-11-22 (point-to-surface mm; box centres; the iou rotation)"
+SCALES = ("fixed", "free")         # envs.tasks.SCALES: whether absolute size is charged
+
 # The pixel term's camera set: the eye sits at LOOKAT + CAMERA_DISTANCE * front
 # with CAMERA_DISTANCE = -0.9, as bench_views._render_one_view computes it.
 CAMERA_FRONTS = ((1, 1, 1), (-1, -1, -1), (-1, 1, -1), (1, -1, 1))
@@ -905,6 +920,73 @@ def surface_f1(cand_pts: np.ndarray, ref_pts: np.ndarray, tau: float = TAU_SURF)
             "surf_chamfer": float(np.mean(da) + np.mean(db)) / 2, "surf_tau": tau}
 
 
+# -------------------------------------------------------------- deviation ----
+def surface_deviation(ref_shape, cand_shape, *, rotation=None, scale: str = "fixed",
+                      n: int = DEV_SAMPLES, tolerances=DEV_TOLERANCES_MM) -> dict:
+    """How far the candidate's surface is from the reference's, in the
+    reference's millimetres. A diagnostic: no score reads it.
+
+    Pose: each shape centred on its own bounding box (what every term does),
+    the candidate turned by ``rotation`` (the proper rotation the iou term
+    found, or None for the delivered pose). Size: ``scale = "fixed"`` keeps
+    the candidate at its delivered size, so a part built 10 % small is 10 %
+    small here; ``"free"`` first scales it by the ratio of the two longest
+    extents (the iou term's own normalisation), so only proportions count.
+
+    Distances are from area-weighted samples of one mesh to the TRIANGLES of
+    the other (VTK, exact point-triangle), both ways, never sample to sample:
+    two independent samples of n points sit about half their spacing apart
+    on a perfect copy (score_asm's note on per-instance chamfer), which here
+    would be most of a millimetre. ``remesh_p95_mm`` is the same measurement
+    on the reference against a re-meshing of itself, the floor under every
+    other number. Both meshes are at DEV_ANGULAR, so chordal sag on curved
+    faces stays far under the smallest tolerance.
+
+    Returns the share of each side within each tolerance (``precision``:
+    candidate samples near the reference surface; ``recall``: reference
+    samples near the candidate surface), their F1, percentiles of the pooled
+    distances, and both parts' box extents in mm after the pose and scale
+    above, axis by axis."""
+    if scale not in SCALES:
+        raise ValueError(f"scale must be one of {SCALES}, got {scale!r}")
+    t0 = time.time()
+    Vr, Tr = tessellate(fresh_shape(ref_shape), DEV_DEFLECTION, DEV_ANGULAR)
+    Vc, Tc = tessellate(fresh_shape(cand_shape), DEV_DEFLECTION, DEV_ANGULAR)
+    Tr = surface_triangles(Vr, Tr); Tc = surface_triangles(Vc, Tc)
+    (cr, sr), (cc, sc) = mesh_frame(Vr), mesh_frame(Vc)
+    k = 1.0 if scale == "fixed" else sr / sc
+    R0 = Vr - cr
+    C0 = (Vc - cc) * k
+    if rotation is not None:
+        C0 = C0 @ np.asarray(rotation, dtype=float).T
+    ref_surf, cand_surf = vtk_surface(R0, Tr), vtk_surface(C0, Tc)
+    ref_pts = sample_surface(R0, Tr, n, SEED)
+    d_cand = distance_to_surface(sample_surface(C0, Tc, n, SEED), ref_surf)
+    d_ref = distance_to_surface(ref_pts, cand_surf)
+    V2, T2 = tessellate(fresh_shape(ref_shape), DEV_DEFLECTION * IDENT_REMESH_FACTOR,
+                        DEV_ANGULAR * IDENT_REMESH_FACTOR)
+    noise = distance_to_surface(ref_pts, vtk_surface(V2 - cr, surface_triangles(V2, T2)))
+    d = np.concatenate([d_cand, d_ref])
+    out = {"version": DEVIATION_VERSION, "scale": scale, "scale_factor": float(k),
+           "rotation": None if rotation is None else np.asarray(rotation).astype(int).tolist(),
+           "n_samples": int(n), "tolerances_mm": [float(t) for t in tolerances],
+           "precision": {}, "recall": {}, "f1": {}}
+    for tol in tolerances:
+        p, r = float((d_cand < tol).mean()), float((d_ref < tol).mean())
+        out["precision"][f"{tol:g}"] = p
+        out["recall"][f"{tol:g}"] = r
+        out["f1"][f"{tol:g}"] = 0.0 if p + r == 0 else 2 * p * r / (p + r)
+    ext_r, ext_c = R0.max(0) - R0.min(0), C0.max(0) - C0.min(0)
+    out.update({"p50_mm": float(np.percentile(d, 50)), "p95_mm": float(np.percentile(d, 95)),
+                "p99_mm": float(np.percentile(d, 99)), "max_mm": float(d.max()),
+                "remesh_p95_mm": float(np.percentile(noise, 95)), "remesh_max_mm": float(noise.max()),
+                "extents_mm_reference": [round(float(x), 4) for x in ext_r],
+                "extents_mm_submission": [round(float(x), 4) for x in ext_c],
+                "extent_ratio": [round(float(c / r), 6) if r > 0 else None for c, r in zip(ext_c, ext_r)],
+                "seconds": round(time.time() - t0, 2)})
+    return out
+
+
 # ----------------------------------------------------------------- pix_fg ----
 def render_mesh(shape, rotation: np.ndarray | None = None,
                 frame: tuple[np.ndarray, float] | None = None, with_frame: bool = False):
@@ -1149,7 +1231,8 @@ def _fail(out: dict, term: str, exc: BaseException):
 
 def score_part_v1(gt_step, sub_step, *, orientation: str,
                   pose_mode: str = DEFAULT_POSE_MODE, n_samples: int = N_SAMPLES,
-                  frame: str = "own", ident_tol: float = IDENT_GEOM_TOL) -> dict:
+                  frame: str = "own", ident_tol: float = IDENT_GEOM_TOL,
+                  deviation: bool = False, scale: str = "free") -> dict:
     """Every term and the fused score for one (reference, candidate) pair.
 
     ``gt_step`` / ``sub_step`` are STEP paths or in-memory cadquery Shapes
@@ -1164,6 +1247,11 @@ def score_part_v1(gt_step, sub_step, *, orientation: str,
     instance's position is part of the question). ``ident_tol`` is the
     relative tolerance of the instance identity rule, which applies to
     ``frame="reference"`` only (see the module docstring, "Identity, level 2").
+    ``deviation`` adds the ``deviation`` block (``surface_deviation``: the
+    surface distance in mm, the candidate at absolute size under ``scale =
+    "fixed"`` and at the reference's size under ``"free"``); it is a
+    diagnostic, never in ``score``, and needs ``frame="own"``. A failure in
+    it leaves ``deviation`` None with the reason in ``deviation_error``.
 
     Failure semantics, in order:
       reference geometry   unreadable, no solid, or no surface to sample -> RAISES
@@ -1188,6 +1276,10 @@ def score_part_v1(gt_step, sub_step, *, orientation: str,
                          "searches nothing, so there is no rotation to align to")
     if frame not in FRAMES:
         raise ValueError(f"frame must be one of {FRAMES}, got {frame!r}")
+    if scale not in SCALES:
+        raise ValueError(f"scale must be one of {SCALES}, got {scale!r}")
+    if deviation and frame != "own":
+        raise ValueError("deviation needs frame own: it centres each shape on its own box")
     t0 = time.time()
     search = orientation == "free"
     shared = frame == "reference"
@@ -1197,6 +1289,24 @@ def score_part_v1(gt_step, sub_step, *, orientation: str,
            "voxel_version": VOXEL_VERSION, "topology_version": TOPOLOGY_VERSION,
            "grid": GRID, "n_samples": int(n_samples), "surf_tau": TAU_SURF}
     label = str(sub_step) if isinstance(sub_step, (str, Path)) else "<shape>"
+
+    def _with_deviation(rec: dict) -> dict:
+        # The rotation the score used: the one iou24 found when the pose mode
+        # applies it (T1), the delivered pose otherwise (T3).
+        if not deviation:
+            return rec
+        rot = rec.get("rotation") if pose_mode == "iou24_aligned" and search else None
+        try:
+            rec["deviation"] = surface_deviation(gt_step, sub_step, rotation=rot, scale=scale)
+        except ImportError:
+            raise
+        except OOM_ERRORS:                                       # infrastructure, never a score
+            raise
+        except Exception as exc:                                       # noqa: BLE001
+            rec["deviation"] = None
+            rec["deviation_error"] = f"{type(exc).__name__}: {exc}"
+        rec["seconds"] = round(time.time() - t0, 2)
+        return rec
 
     def _zero(reason: str) -> dict:
         print(f"part_v1: submission {label} unusable: {reason}", file=sys.stderr)
@@ -1282,7 +1392,7 @@ def score_part_v1(gt_step, sub_step, *, orientation: str,
                     "seconds_ref": round(time.time() - t, 2), "seconds_iou": 0.0,
                     "seconds_surf": 0.0,
                     "seconds": round(time.time() - t0, 2)})
-        return out
+        return _with_deviation(out)
 
     try:
         ref_iou = reference_iou_context(ref_shape, frame=frame)
@@ -1379,7 +1489,7 @@ def score_part_v1(gt_step, sub_step, *, orientation: str,
                         "topology": 1.0, "topology_version": TOPOLOGY_VERSION, "score": 1.0, "coverage": 1.0,
                         "seconds_surf": 0.0,
                         "seconds": round(time.time() - t0, 2)})
-            return out
+            return _with_deviation(out)
         # expert-fit mode, turned: iou24 is exact, surf_f1 / pix_fg at the delivered pose below.
     else:
         # 1. iou24_norm / iou_norm. any failure in the term
@@ -1447,7 +1557,7 @@ def score_part_v1(gt_step, sub_step, *, orientation: str,
     if coverage == 0.0:
         out["error"] = "no term computed: " + "; ".join(f"{k}: {v}" for k, v in out.get("missing", {}).items())
     out["seconds"] = round(time.time() - t0, 2)
-    return out
+    return _with_deviation(out)
 
 
 def fmt(r: dict) -> str:
@@ -1461,6 +1571,10 @@ def fmt(r: dict) -> str:
          f"  (surf_f1 {r.get('surf_f1', nan):.4f}, diagnostic)")
     if r.get("coverage", 1.0) < 0.999:
         s += f"  coverage={r['coverage']:.2f} missing={sorted(r.get('missing', {}))}"
+    d = r.get("deviation")
+    if d:
+        s += (f"  | deviation ({d['scale']} scale) F1@0.1mm {d['f1']['0.1']:.3f}"
+              f" p95 {d['p95_mm']:.2f} mm max {d['max_mm']:.2f} mm")
     if "iou" in r:
         s += f"  | legacy iou={r['iou']:.4f}"
     return s

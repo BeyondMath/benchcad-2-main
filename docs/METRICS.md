@@ -97,6 +97,48 @@ per shape (fixed seed), normalise. precision = share of submitted points
 within τ = 0.02 (of the longest extent) of the reference surface; recall the
 converse; F1 of the two.
 
+**deviation** (diagnostic, not in the score; T1 and T3 records). The surface
+distance between the two parts in the reference's millimetres. Both meshed at
+deflection 0.01 and angular deflection 0.05 rad; each centred on its own
+bounding box, the submission turned by the rotation the score used (iou24's
+under `iou24_aligned`, none under `expert-fit`). Under `scale = "fixed"` the
+submission keeps the size it was delivered at; under `"free"` it is first
+scaled by the ratio of the two longest extents. 20,000 area-weighted samples
+of each mesh are measured to the other's triangles (VTK, exact
+point-to-triangle), never to the other's samples: two independent samples sit
+about half their spacing apart on a perfect copy. The block reports, for
+τ = 0.05, 0.1, 0.3 and 1 mm, the share of submitted samples within τ of the
+reference surface (`precision`), the converse (`recall`) and their F1; the
+50th, 95th and 99th percentiles and the maximum of all the distances; the
+same 95th percentile for the reference against a re-meshing of itself
+(`remesh_p95_mm`, the floor under every other number); and both parts' box
+extents in mm, axis by axis, with their ratio. Why it exists: every term above
+normalises each shape on its own box, so a uniformly scaled part scores 1.0,
+and one 1/128 cell is about 1 mm on a 120 mm part. Measured on a 120 x 80 x 20
+mm bracket (`tools/part_sensitivity.py`):
+
+| error | part_v1 | deviation F1 at 0.1 mm | p95 mm | max mm |
+|---|---|---|---|---|
+| exact copy | 1.000 | 1.000 | 0.00 | 0.00 |
+| whole part 5% oversize | 1.000 | 0.012 | 3.00 | 3.57 |
+| whole part 10% undersize | 1.000 | 0.008 | 6.00 | 7.15 |
+| fillets and chamfers left off | 0.975 | 0.969 | 0.00 | 1.45 |
+| bore 20 -> 22 mm | 0.948 | 0.955 | 0.00 | 1.00 |
+| pocket 8 -> 6 mm deep | 0.915 | 0.957 | 0.00 | 2.00 |
+| 4 bolt holes 8.5 -> 10.5 mm | 0.911 | 0.918 | 1.00 | 1.00 |
+| one bolt hole missing | 0.911 | 0.988 | 0.00 | 9.97 |
+| 4 bolt holes 2 mm out of position | 0.901 | 0.928 | 0.82 | 2.00 |
+| slot missing | 0.856 | 0.977 | 0.00 | 9.98 |
+| all 4 bolt holes missing | 0.694 | 0.957 | 0.00 | 9.97 |
+| plate 20 -> 18 mm thick | 0.291 | 0.391 | 1.00 | 1.00 |
+
+Every part but the exact copy has a maximum deviation of 1 mm or more, so
+none would pass at a 0.3 mm tolerance; part_v1 gives the oversize and
+undersize parts 1.0. The F1 is a share of surface: a missing hole is a
+small area, so it moves the F1 little and the maximum a lot. Box-centre
+alignment splits a thickness error between the two faces (the 18 mm plate
+reads 1 mm on each).
+
 **pix_fg** (retired 2026-09-22; the function stays in `part_metric`). Render both meshes from the fixed camera set (1,1,1), (−1,−1,−1),
 (−1,1,−1), (1,−1,1) at 256 px each into one 2×2 composite, the part on a
 white ground with its feature edges drawn. Silhouette = pixels away from
@@ -168,6 +210,10 @@ A part modelled right and placed wrong loses once, on `asm_v1`.
 A task charges absolute size exactly when its input pins one: T2 and T5
 supply STEP parts (`scale = "fixed"`), T4 supplies views only
 (`scale = "free"`: the submission is normalised on its own longest axis).
+The part tasks declare it too. T1's drawing is dimensioned (`scale =
+"fixed"`), T3's views are renders of a normalised mesh (`scale = "free"`).
+part_v1's terms normalise each shape on its own box whatever is declared;
+the declaration decides the size at which the `deviation` block measures.
 
 ## Submission layout (T2, T4, T5)
 
@@ -206,4 +252,6 @@ A position-mode T6 mean covers the boards that carry a spatial reference; a boar
 "solid-gate-v2 2026-09-24"` (v1 2026-09-11; v2 adds the MAX_TRIANGLES gate), `VOXEL_VERSION = "voxel-v2 2026-09-22 (128^3;
 asm_v1 gate 0.1 %)"`; every result record carries them. voxel-v1 (64³ for
 `iou_term` and asm_v1, gate 0.2 %) scores are not comparable with voxel-v2. A change to
-any term or weight bumps the tag.
+any term or weight bumps the tag. The `deviation` block carries its own,
+`DEVIATION_VERSION = "dev-v1 2026-11-22 (point-to-surface mm; box centres; the
+iou rotation)"`; it is not a term, so it moves no score.
