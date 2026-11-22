@@ -163,6 +163,41 @@ score = avg_part × asm_v1
 
 A part modelled right and placed wrong loses once, on `asm_v1`.
 
+## placement (diagnostic, not in any score; T2, T4, T5 records)
+
+Where every reference instance's submitted part sits, in millimetres
+(`envs/common/placement.py`). asm_v1 divides each type's IoU gain by the
+headroom left without that type, and the headroom holds every other type's
+error too, so one misplaced large part lowers the score of every correctly
+placed type; a type under 0.1 % of the reference's voxels is not averaged,
+so a missing fastener is charged to the parts around it; and one voxel is
+1/128 of the assembly. This block measures each instance on its own:
+
+1. Alignment: asm_v1's rotation (any angle) and scale factor, refined on the
+   instances: the median of the paired centroid offsets (one misplaced part
+   moves a bounding box, not a median), then, unless the orientation is
+   pinned (T4), a rigid fit of the paired centroids refitted on the pairs
+   within max(3 x the median residual, 0.05 mm). asm_v1 chooses its frame by
+   the whole assembly's IoU, so a large part turned 2 degrees turns the frame
+   a little with it; the trimmed fit leaves that part out.
+2. Pairing: inside each part type, a global assignment on centroid distance,
+   redone after each refinement; types from the child names, or by geometry.
+3. Distance: 4,000 area-weighted samples of each instance measured to the
+   other's triangles (VTK, exact point-to-triangle), both ways, meshed at
+   deflection 0.01 and angular deflection 0.05 rad. Never sample to sample:
+   that floor is what made a per-instance chamfer fail (score_asm's note).
+   A part turned about its own axis of symmetry reads 0.
+
+Per reference instance: the 50th and 99th percentiles and the maximum of the
+distances (`p99_mm` is its placement error) and its centroid offset. Per
+record: the share of reference instances whose `p99_mm` is within 0.1, 0.5
+and 1 mm (a missing instance never is), the mean `p99_mm` over the paired
+ones, and the unpaired instances on both sides. On T2 every part is
+supplied, so this is placement alone; on T4 and T5 a modelled part's shape
+error adds to it. `tools/placement_sensitivity.py` measures it beside asm_v1
+on the T2 dev sample (examples/task2/cases/case1), the case's own reference
+with one placement error at a time.
+
 ## The scale rule
 
 A task charges absolute size exactly when its input pins one: T2 and T5
@@ -206,4 +241,6 @@ A position-mode T6 mean covers the boards that carry a spatial reference; a boar
 "solid-gate-v2 2026-09-24"` (v1 2026-09-11; v2 adds the MAX_TRIANGLES gate), `VOXEL_VERSION = "voxel-v2 2026-09-22 (128^3;
 asm_v1 gate 0.1 %)"`; every result record carries them. voxel-v1 (64³ for
 `iou_term` and asm_v1, gate 0.2 %) scores are not comparable with voxel-v2. A change to
-any term or weight bumps the tag.
+any term or weight bumps the tag. The `placement` block carries its own,
+`PLACEMENT_VERSION = "place-v1 2026-11-22 (asm_v1 frame; median shift, then a trimmed
+rigid fit of the paired centroids unless pinned; p99 point-to-surface mm)"`; it is not a term, so it moves no score.

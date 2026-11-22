@@ -6,6 +6,7 @@ Three scorers under envs/common/, all reported in every record:
     rubric_asm.py  the four-term continuous rubric (list / orientation / fit / layout)    (legacy)
     asm_v1.py      per-part-TYPE leave-one-out IoU gain, normalised by (1 - baseline)    
     avg_part.py    part_v1 per reference instance in the aligned assembly, per-type mean
+    placement.py   per reference instance, its distance in mm from where it should be (diagnostic)
 
 The headline is DECLARED by task.toml `[verify] metric` (envs.tasks.METRICS,
 docs/METRICS.md), never inferred from the task id or the case directory:
@@ -233,6 +234,7 @@ def score(case_dir: Path, step: Path, task=None) -> dict:
     from envs.common.asm_v1 import asm_v1 as _asm_v1
     from envs.common.avg_part import avg_part as _avg_part
     from envs.common.part_metric import clip01
+    from envs.common.placement import placement as _placement
     from envs.common.rubric_asm import rubric as _rubric
     from envs.common.score_asm import assembly_score, instances
 
@@ -360,6 +362,16 @@ def score(case_dir: Path, step: Path, task=None) -> dict:
         ap = _zero_types(ap, parsed.zeroed_types)
     out["avg_part"] = ap.get("avg_part")
     out["avg_part_detail"] = ap
+    # placement: how far every reference instance's submitted part is from
+    # where it should be, in mm, every instance counted (a diagnostic; no
+    # headline reads it). It reuses asm_v1's alignment and refines only the
+    # translation, by the median centroid offset (envs/common/placement.py).
+    try:
+        out["placement"] = _placement(case_dir, Path(step), asm=v1)
+    except OOM_ERRORS:                                       # infrastructure, never a score
+        raise
+    except Exception as exc:                                   # noqa: BLE001
+        out["placement"] = {"error": f"reference not measurable: {type(exc).__name__}: {exc}"}
     if metric == "asm_v1":
         out["score"] = out["asm_v1"]
         if v1.get("error"):
@@ -442,6 +454,10 @@ def fmt(r: dict) -> str:
         s = f"asm_v1={r['asm_v1']:.4f} avg_part={_num(r.get('avg_part'))} (diagnostic) | "
     if r.get("scale") == "free":
         s += f"scale=free (x{float(r.get('scale_factor') or 1.0):.4f}) | "
+    pl = r.get("placement") or {}
+    if pl.get("within"):
+        s += (f"placement {pl['within']['0.5']:.0%} of {pl['n_instances']} instances within 0.5 mm"
+              f" (mean p99 {_num(pl.get('mean_p99_mm'))} mm) | ")
     s += (f"IoU={r['iou']:.4f}(raw {r['iou_raw']:.4f}) "
           f"hit={r['hit']:.3f} ({r['n_hit']}/{r['n_gt']} instances)"
           f" | rubric={r.get('rubric', 0.0):.3f} x part_gen {r.get('part_gen', 0.0):.3f}")
