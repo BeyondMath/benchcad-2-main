@@ -51,10 +51,11 @@ metric = "part_v1"
 # those two at the delivered pose (no alignment).
 pose_mode = "iou24_aligned"
 # Absolute size (docs/METRICS.md, "The scale rule"): the drawing is
-# dimensioned, so the input pins every size and a part built 10 % small is
-# wrong. part_v1's terms normalise each shape on its own box and cannot see
-# it; the `deviation` block (the surface distance in mm, a diagnostic) is
-# measured at the size delivered.
+# dimensioned, so the input pins every size, and a part built 10 % small on
+# every axis is wrong. part_v1's terms normalise each shape on its own box, so
+# they charge proportions but not that one overall factor; the `deviation`
+# block (the surface distance in mm, a diagnostic) is measured at the size
+# delivered.
 scale = "fixed"
 
 # The dev samples: the reference of each scores 1.0 and expected.json records it.
