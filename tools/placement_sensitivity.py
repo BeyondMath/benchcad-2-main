@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""How asm_v1 and the `placement` block respond to known placement errors.
+"""How asm_v1, asm_v2 and the `placement` block respond to known placement errors.
 
     uv run python tools/placement_sensitivity.py [CASE BIG SMALL EXCLUDED] [--out OUT.json]
 
@@ -104,6 +104,7 @@ def main(argv=None) -> int:
         per = {row["instance_id"]: row.get("p99_mm") for row in pl.get("per_instance", [])}
         moved = [k for k, v in per.items() if v is None or v > 0.1]
         rec = {"variant": name, "asm_v1": round(r.get("score", 0.0), 3),
+               "asm_v2": None if r.get("asm_v2") is None else round(r["asm_v2"], 3),
                **{f"asm_v1 {p}": (None if v1.get(p, {}).get("score") is None
                                   else round(v1[p]["score"], 3)) for p in watch},
                **{f"placement within {t} mm": round(v, 3) for t, v in (pl.get("within") or {}).items()},

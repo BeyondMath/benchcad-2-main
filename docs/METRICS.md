@@ -6,7 +6,7 @@ Every task declares its headline metric in `envs/<env>/task.toml`:
 [verify]
 entry = "envs.verifiers.part:score"
 orientation = "free"          # free | pinned
-metric = "part_v1"            # part_v1 | asm_v1 | part_x_asm_v1 | ecad_v2
+metric = "part_v1"            # part_v1 | asm_v1 | asm_v2 | part_x_asm_v1 | part_x_asm_v2 | ecad_v2
 pose_mode = "iou24_aligned"   # expert-fit | iou24_aligned (part_v1 only)
 avg_part_types = "all"        # all | modelled (assembly tasks: which types avg_part averages)
 scale = "fixed"               # fixed | free (assembly tasks: whether absolute size is charged)
@@ -22,6 +22,7 @@ layout the task asks for, scores exactly 1.0 (`tests/test_oracle_exactness.py`).
 | T3 views → part | `part_v1` | pinned | `0.8 iou_norm + 0.2 topology` |
 | T4 views → parts + assembly | `avg_part × asm_v1` | pinned | scale free |
 | T5 drawings + parts → assembly | `avg_part × asm_v1` | free | `avg_part` over the modelled types only |
+| (T2, T4, T5 column) | `asm_v2`, `part_x_asm_v2` | as the task | per-instance placement graded by ISO 2768-1 class, declared by no task yet |
 | T6 board → schematic | `ecad_v2` | — | graph match (`envs/t6_pcb2schematic/TASK.md`; position mode: `TASK_position.md`; scoring change: `docs/T6_SCORING.md`) |
 
 ## part_v1 (T1, T3; and per part inside T2, T4, T5)
@@ -213,6 +214,44 @@ asm_v1 leaves out of its mean (0.14 %):
 
 In every row the instances that were not changed read 0.00 mm.
 
+## asm_v2 and part_x_asm_v2 (declared by no task yet)
+
+```
+asm_v2        = mean over every part type k of
+                (sum over k's reference instances of g_i) / max(n_reference_k, n_submitted_k)
+g_i           = share of the ISO 2768-1 classes f, m, c, v whose general tolerance,
+                for the reference assembly's longest extent, the instance's
+                placement p99_mm is within (0 when it was not placed)
+part_x_asm_v2 = avg_part x asm_v2
+```
+
+The placement block graded into a score. Each reference instance earns the
+share of the four general-tolerance classes it meets (a 220 mm assembly: f 0.2,
+m 0.5, c 1.2, v 2.5 mm), the tolerances a drawing applies where it states none.
+A missing instance earns 0, and a surplus one fills a slot with 0 (the
+denominator is the larger count, as in the rubric). Every type counts, the
+smallest included, and one part's error is charged to that part alone. Every
+assembly record carries `asm_v2` and `part_x_asm_v2` as columns; a task can
+declare either as its headline. On T4 the placement block measures the
+submitted part, so a modelled part's shape error enters it; part_x_asm_v2 would
+charge shape twice there. On the T2 dev sample, the same controlled errors:
+
+| change | asm_v1 | asm_v2 |
+|---|---|---|
+| reference | 1.000 | 1.000 |
+| part_13 moved 0.5 mm | 0.788 | 0.988 |
+| part_13 moved 1 mm | 0.600 | 0.976 |
+| part_13 moved 2 mm | 0.492 | 0.964 |
+| part_13 turned 2 deg about its centre | 0.421 | 0.964 |
+| part_01 moved 1 mm | 0.957 | 0.976 |
+| part_01 left out | 0.750 | 0.952 |
+| part_07 left out | 0.906 | 0.952 |
+
+One misplaced or missing part costs asm_v2 at most one type's share (1/21
+here); asm_v1 charges it to every type the headroom couples it to. asm_v2
+inherits asm_v1's alignment: a submission whose frame asm_v1 turns wrong is
+wrong under both.
+
 ## The scale rule
 
 A task charges absolute size exactly when its input pins one: T2 and T5
@@ -259,3 +298,4 @@ asm_v1 gate 0.1 %)"`; every result record carries them. voxel-v1 (64³ for
 any term or weight bumps the tag. The `placement` block carries its own,
 `PLACEMENT_VERSION = "place-v1 2026-11-22 (asm_v1 frame; median shift, then a trimmed
 rigid fit of the paired centroids unless pinned; p99 point-to-surface mm)"`; it is not a term, so it moves no score.
+asm_v2 carries `ASM_V2_VERSION` in the placement block.

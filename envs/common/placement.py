@@ -46,6 +46,10 @@ p99_mm is within 0.1, 0.5 and 1 mm (a missing instance is never within), the
 mean p99_mm over the paired ones, and the instances left unpaired on either
 side. On T2 every part is supplied, so the distance is placement alone; on
 T4 and T5 a modelled part's shape error adds to it.
+
+asm_v2 grades the same distances into a score (`asm_v2`, above): it is in
+every assembly record as a column, and a task can declare it (`asm_v2`, or
+`part_x_asm_v2` = avg_part x asm_v2).
 """
 
 from __future__ import annotations
@@ -64,6 +68,15 @@ MESH_DEFLECTION = 0.01           # relative, as part_metric's surface terms
 MESH_ANGULAR = 0.05              # rad: chordal sag on a radius r is r (1 - cos 0.025) = 3.1e-4 r
 SEED = 0
 TRIM_FLOOR_MM = 0.05             # a pair within this of the fit is never trimmed
+# asm_v2 (docs/METRICS.md "asm_v2"): every reference instance graded by its
+# p99_mm against the four ISO 2768-1 general tolerances for the reference
+# assembly's longest extent (the share of classes f, m, c, v it meets), averaged
+# within each part type over max(reference, submitted) instances, so a missing
+# instance and a surplus one each count 0, then over the types, every type
+# counted.
+ASM_V2_VERSION = ("asm-v2 2026-11-26 (per instance: share of ISO 2768-1 classes f, m, c, v for the assembly's "
+                  "size its p99 placement error meets; mean over max(reference, submitted) instances per type, "
+                  "then over every type)")
 
 
 def _mesh(shape):
@@ -118,6 +131,23 @@ def refine(P, Q, *, rotate: bool):
     return R, t, how, keep
 
 
+def asm_v2(per_instance: list[dict], n_submitted: dict, classes: dict) -> tuple[float, list[dict]]:
+    """(asm_v2, per-type rows) from the placement block's per-instance rows:
+    each row gets `class_score`, the share of `classes` ({class: +/- mm}) its
+    p99_mm is within (0 when it was not placed); a type's score is the sum over
+    its reference instances divided by max(reference, submitted) instances of
+    the type; asm_v2 is the mean over the types."""
+    by_type: dict[str, list[float]] = {}
+    for row in per_instance:
+        p = row.get("p99_mm")
+        row["class_score"] = 0.0 if p is None else sum(p <= t for t in classes.values()) / len(classes)
+        by_type.setdefault(row["part_id"], []).append(row["class_score"])
+    rows = [{"part_id": pid, "n_reference": len(sc), "n_submitted": int(n_submitted.get(pid, 0)),
+             "score": round(sum(sc) / max(len(sc), int(n_submitted.get(pid, 0))), 6)}
+            for pid, sc in by_type.items()]
+    return (round(sum(r["score"] for r in rows) / len(rows), 6) if rows else 0.0), rows
+
+
 def reference_meshes(case_dir: Path) -> list[dict]:
     """[{instance_id, part_id, V, T}] in gt/instances.json order: each part
     type's file (caseformat.resolve_part) meshed once in its own frame, its
@@ -158,7 +188,11 @@ def placement(case_dir: Path, pred_step: Path, *, asm: dict, n: int = N_SAMPLES,
     refs = reference_meshes(case_dir)
     types = list(dict.fromkeys(r["part_id"] for r in refs))
     n_of_type = {pid: sum(r["part_id"] == pid for r in refs) for pid in types}
+    from .iso2768 import general_tolerances
+    allv = np.vstack([r["V"] for r in refs])
+    classes = general_tolerances(float((allv.max(0) - allv.min(0)).max()))
     out = {"version": PLACEMENT_VERSION, "tolerances_mm": [float(t) for t in tolerances],
+           "classes": classes, "asm_v2": 0.0, "asm_v2_per_type": [], "asm_v2_version": ASM_V2_VERSION,
            "n_instances": len(refs), "n_paired": 0, "per_instance": [], "unpaired_reference": [],
            "extra_children": [], "within": {f"{t:g}": 0.0 for t in tolerances}, "mean_p99_mm": None}
 
@@ -166,6 +200,7 @@ def placement(case_dir: Path, pred_step: Path, *, asm: dict, n: int = N_SAMPLES,
         out["per_instance"] = [{"instance_id": r["instance_id"], "part_id": r["part_id"], "child": None}
                                for r in refs]
         out["unpaired_reference"] = [r["instance_id"] for r in refs]
+        out["asm_v2"], out["asm_v2_per_type"] = asm_v2(out["per_instance"], {}, classes)
         out.update(error=reason, seconds=round(time.time() - t0, 2))
         return out
 
@@ -247,6 +282,11 @@ def placement(case_dir: Path, pred_step: Path, *, asm: dict, n: int = N_SAMPLES,
     for tol in tolerances:
         out["within"][f"{tol:g}"] = sum(e <= tol for e in errors) / len(refs)
     out["mean_p99_mm"] = round(float(np.mean(errors)), 4) if errors else None
+    n_submitted: dict[str, int] = {}
+    for t in ids:
+        if t is not None:
+            n_submitted[t] = n_submitted.get(t, 0) + 1
+    out["asm_v2"], out["asm_v2_per_type"] = asm_v2(out["per_instance"], n_submitted, classes)
     out["seconds"] = round(time.time() - t0, 2)
     return out
 

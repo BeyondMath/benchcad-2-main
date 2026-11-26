@@ -12,6 +12,8 @@ The headline is DECLARED by task.toml `[verify] metric` (envs.tasks.METRICS,
 docs/METRICS.md), never inferred from the task id or the case directory:
     asm_v1          `score` = asm_v1                                   (T2)
     part_x_asm_v1   `score` = avg_part x asm_v1                        (T4 pinned, T5 free)
+    asm_v2          `score` = asm_v2, the placement block's grade      (declared by no task yet)
+    part_x_asm_v2   `score` = avg_part x asm_v2                        (declared by no task yet)
     legacy          no `score` key: iou (per the declared orientation) + hit + rubric
 `[verify] avg_part_types` (declared too) is the scope of avg_part's mean over
 part types: "all" (T2's column, T4's factor) or "modelled", the types whose
@@ -350,7 +352,7 @@ def score(case_dir: Path, step: Path, task=None) -> dict:
     except OOM_ERRORS:                                       # infrastructure, never a score
         raise
     except Exception as exc:                                   # noqa: BLE001
-        if metric == "part_x_asm_v1":
+        if metric in ("part_x_asm_v1", "part_x_asm_v2"):
             raise
         ap = {"avg_part": None, "error": f"reference not scorable: {type(exc).__name__}: {exc}"}
     # A part type the submission format itself disqualifies (on T2 a
@@ -372,7 +374,32 @@ def score(case_dir: Path, step: Path, task=None) -> dict:
         raise
     except Exception as exc:                                   # noqa: BLE001
         out["placement"] = {"error": f"reference not measurable: {type(exc).__name__}: {exc}"}
-    if metric == "asm_v1":
+    # asm_v2: the placement block graded into a score (placement.asm_v2), a
+    # column in every record; the headline where the task declares asm_v2 or
+    # part_x_asm_v2. A reference the block cannot measure leaves it None.
+    out["asm_v2"] = out["placement"].get("asm_v2")
+    out["part_x_asm_v2"] = (None if out["asm_v2"] is None or ap.get("avg_part") is None
+                            else clip01(float(ap["avg_part"]) * out["asm_v2"]))
+    if metric == "asm_v2":
+        out["score"] = 0.0 if out["asm_v2"] is None else out["asm_v2"]
+        errs = [f"asm_v1 alignment: {v1['error']}" if v1.get("error") else None,
+                f"placement: {out['placement']['error']}" if out["placement"].get("error") else None]
+        if any(errs):
+            out["error"] = "; ".join(e for e in errs if e)
+    elif metric == "part_x_asm_v2":
+        if ap.get("avg_part") is None:
+            out["part_x_asm_v2"] = out["score"] = None
+            out["unscorable_reason"] = ap.get("unscorable_reason") or ap.get("error")
+        else:
+            out["part_x_asm_v2"] = clip01(float(ap["avg_part"]) * (out["asm_v2"] or 0.0))
+            out["score"] = out["part_x_asm_v2"]
+        errs = [f"asm_v1 alignment: {v1['error']}" if v1.get("error") else None,
+                f"placement: {out['placement']['error']}" if out["placement"].get("error") else None,
+                f"avg_part: {ap['error']}" if ap.get("error") else None,
+                f"avg_part: {out['unscorable_reason']}" if out.get("unscorable_reason") else None]
+        if any(errs):
+            out["error"] = "; ".join(e for e in errs if e)
+    elif metric == "asm_v1":
         out["score"] = out["asm_v1"]
         if v1.get("error"):
             out["error"] = f"asm_v1: {v1['error']}"
@@ -401,7 +428,7 @@ def score(case_dir: Path, step: Path, task=None) -> dict:
     # number read out of an older one, and after the scale rule that is a
     # question about the column, not about the task id.
     out["scale_columns"] = {
-        "score": scale, "asm_v1": scale, "avg_part": scale,
+        "score": scale, "asm_v1": scale, "avg_part": scale, "asm_v2": scale, "part_x_asm_v2": scale,
         "iou": "fixed", "iou_raw": "fixed", "hit": "fixed", "rubric": "fixed",
         **({"iou_scale_free": "free", "iou_raw_scale_free": "free",
             "hit_scale_free": "free"} if scale == "free" else {})}
@@ -446,8 +473,13 @@ def fmt(r: dict) -> str:
                 if ap.get("avg_part_types") == "modelled" else f"{d.get('n_types', '?')} types")
         s = (f"score=part_x_asm_v1 {r['score']:.4f} = avg_part {_num(r.get('avg_part'))}"
              f" ({over}) x asm_v1 {r['asm_v1']:.4f} (pairing {d.get('pairing')}) | ")
-    elif m == "part_x_asm_v1":
-        s = (f"score=part_x_asm_v1 UNSCORABLE (avg_part n/a: "
+    elif m == "asm_v2" and r.get("score") is not None:
+        s = f"score=asm_v2 {r['score']:.4f} | asm_v1={r.get('asm_v1', 0.0):.4f} | "
+    elif m == "part_x_asm_v2" and r.get("score") is not None:
+        s = (f"score=part_x_asm_v2 {r['score']:.4f} = avg_part {_num(r.get('avg_part'))} x asm_v2 {_num(r.get('asm_v2'))}"
+             f" | asm_v1={r.get('asm_v1', 0.0):.4f} | ")
+    elif m in ("part_x_asm_v1", "part_x_asm_v2"):
+        s = (f"score={m} UNSCORABLE (avg_part n/a: "
              f"{r.get('unscorable_reason') or r.get('error')})"
              f" | asm_v1 {r.get('asm_v1', 0.0):.4f} | ")
     elif r.get("asm_v1") is not None:
@@ -457,7 +489,7 @@ def fmt(r: dict) -> str:
     pl = r.get("placement") or {}
     if pl.get("within"):
         s += (f"placement {pl['within']['0.5']:.0%} of {pl['n_instances']} instances within 0.5 mm"
-              f" (mean p99 {_num(pl.get('mean_p99_mm'))} mm) | ")
+              f" (mean p99 {_num(pl.get('mean_p99_mm'))} mm), asm_v2 {_num(pl.get('asm_v2'))} | ")
     s += (f"IoU={r['iou']:.4f}(raw {r['iou_raw']:.4f}) "
           f"hit={r['hit']:.3f} ({r['n_hit']}/{r['n_gt']} instances)"
           f" | rubric={r.get('rubric', 0.0):.3f} x part_gen {r.get('part_gen', 0.0):.3f}")

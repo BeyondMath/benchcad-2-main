@@ -186,7 +186,7 @@ def _assert_range(r: dict):
 
 # ── declarations ───────────────────────────────────────────────────────────
 def test_headlines_are_declared():
-    assert set(T.METRICS) == {"legacy", "asm_v1", "part_v1", "part_x_asm_v1", "ecad_v2"}
+    assert set(T.METRICS) == {"legacy", "asm_v1", "asm_v2", "part_v1", "part_x_asm_v1", "part_x_asm_v2", "ecad_v2"}
     t = T.load("t1_drawing2part")
     assert (t.metric, t.orientation, t.pose_mode) == ("part_v1", "free", "iou24_aligned")
     t = T.load("t3_part2step")

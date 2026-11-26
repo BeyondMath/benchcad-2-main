@@ -15,6 +15,9 @@ enough (under 0.1 % of the voxels) that asm_v1 leaves it out of its mean.
   pose          the whole assembly turned and moved is still in place
   pairing       a compound with no names pairs by geometry, same numbers
   record        the verifier writes the block, and fmt prints it
+  asm_v2        the grade: 1.0 for the reference; a part 1 mm out keeps the very coarse
+                class only; a missing instance and a surplus one each count 0 in their
+                type; the declared verifier dispatches asm_v2 and part_x_asm_v2
 """
 from __future__ import annotations
 
@@ -32,7 +35,8 @@ import cadquery as cq  # noqa: E402
 
 from envs.common.asm_v1 import asm_v1  # noqa: E402
 from envs.common.caseformat import FORMAT, INSTANCES_FORMAT  # noqa: E402
-from envs.common.placement import PLACEMENT_VERSION, placement  # noqa: E402
+from envs.common.iso2768 import general_tolerances  # noqa: E402
+from envs.common.placement import ASM_V2_VERSION, PLACEMENT_VERSION, placement  # noqa: E402
 from envs.common.score import _ocp_hashcode_fix  # noqa: E402
 from envs.common.score_case import score_case  # noqa: E402
 from envs.verifiers.assembly import fmt  # noqa: E402
@@ -226,9 +230,58 @@ def test_no_alignment_is_every_instance_unplaced(case, tmp_path):
 
 def test_verifier_record():
     """The T2 fixture's reference through the declared verifier: the block is in
-    the record, every instance in place, and fmt prints it."""
+    the record, every instance in place, asm_v2 a column, and fmt prints it."""
     d = FX / "t2/case1"
     r = score_case(d, d / "gt/gt.step")
     p = r["placement"]
     assert p["n_instances"] == 3 and p["within"]["0.1"] == 1.0, p
-    assert "placement 100% of 3 instances within 0.5 mm" in fmt(r)
+    assert r["metric"] == "asm_v1" and r["asm_v2"] == 1.0 and p["asm_v2_version"] == ASM_V2_VERSION
+    assert "placement 100% of 3 instances within 0.5 mm" in fmt(r) and "asm_v2 1.0000" in fmt(r)
+
+
+# ----------------------------------------------------------------- asm_v2 ----
+def _types(p):
+    return {row["part_id"]: row for row in p["asm_v2_per_type"]}
+
+
+def test_asm_v2_reference_is_one(case, tmp_path):
+    _, p = _run(case, _save(tmp_path / "ref.step", _placed(_parts(), PLACES)))
+    assert p["classes"] == general_tolerances(60.0) == {"f": 0.15, "m": 0.3, "c": 0.8, "v": 1.5}
+    assert p["asm_v2"] == 1.0 and all(row["score"] == 1.0 for row in p["asm_v2_per_type"])
+
+
+def test_asm_v2_grades_each_instance_by_class(case, tmp_path):
+    """The base 1 mm out is within the very coarse class (1.5 mm) only: 0.25
+    for the base, 1.0 for every other type, 0.8125 over the four types. The
+    screw left out is 0 for its type, which asm_v1 does not average."""
+    _, moved = _run(case, _save(tmp_path / "base.step", _placed(_parts(), PLACES, move={"base": (1, 0, 0)})))
+    assert _types(moved)["base"]["score"] == 0.25 and moved["asm_v2"] == pytest.approx(0.8125)
+    v1, gone = _run(case, _save(tmp_path / "noscrew.step", _placed(_parts(), PLACES, skip=("screw",))))
+    assert _types(gone)["screw"]["score"] == 0.0 and gone["asm_v2"] == pytest.approx(0.75)
+    assert "screw" in v1["excluded"]
+
+
+def test_asm_v2_surplus_instance_counts_zero(case, tmp_path):
+    """A fourth post on the base where the reference has three: the post type
+    is averaged over four slots, three in place and one surplus (0). (A
+    surplus part far outside the assembly can turn asm_v1's frame, which this
+    block inherits; that is asm_v1's alignment, not this grade.)"""
+    places = {**PLACES, "post": PLACES["post"] + [(22, 12, 18)]}
+    _, p = _run(case, _save(tmp_path / "extra.step", _placed(_parts(), places)))
+    t = _types(p)["post"]
+    assert (t["n_reference"], t["n_submitted"]) == (3, 4) and t["score"] == pytest.approx(0.75), t
+    assert p["asm_v2"] == pytest.approx((1 + 0.75 + 1 + 1) / 4)
+
+
+@pytest.mark.parametrize("metric", ["asm_v2", "part_x_asm_v2"])
+def test_declared_asm_v2(metric):
+    """A task that declares asm_v2 (or part_x_asm_v2) gets it as `score`; asm_v1
+    stays in the record."""
+    from envs.common.score_case import load_task
+    from envs.verifiers.assembly import score
+    d = FX / "t2/case1"
+    task = load_task(d)
+    task = {**task, "verify": {**task["verify"], "metric": metric}}
+    r = score(d, d / "gt/gt.step", task)
+    assert r["metric"] == metric and r["score"] == r[metric] == 1.0 and r["asm_v1"] == pytest.approx(1.0, abs=1e-4)
+    assert f"score={metric} 1.0000" in fmt(r)
