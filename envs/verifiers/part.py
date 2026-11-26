@@ -3,7 +3,10 @@
 The scoring rule is what task.toml `[verify] metric` declares -- never decided
 here and never read off the task id:
   legacy    the 64^3 voxel IoU only (`iou`)
-  part_v1   0.5 iou_term + 0.3 surf_f1 + 0.2 pix_fg (envs/common/part_metric.py, change 26).
+  part_v1   0.8 iou_term + 0.2 topology (envs/common/part_metric.py).
+  part_v2   0.8 dev_term + 0.2 topology: the deviation in mm at the four ISO 2768-1
+            general-tolerance classes, chance-corrected (part_metric.score_part_v2). Every part_v1 record
+            carries it as a column.
             `score` is the headline, in [0, 1]; `iou` stays the raw 64^3 IoU as a
             diagnostic column -- downstream readers of the result records key
             on it and it must not be renamed. A candidate without a solid scores 0.0 (the
@@ -49,9 +52,15 @@ def score(case_dir: Path, step: Path, task=None) -> dict:
     metric = _verify_field(task, "metric", "legacy")
     if metric == "legacy":
         return out
-    if metric != "part_v1":
+    if metric not in ("part_v1", "part_v2"):
         raise ValueError(f"unknown metric {metric!r} declared for {case_dir}")
-    from envs.common.part_metric import score_part_v1
+    from envs.common.part_metric import score_part_v1, score_part_v2
+    if metric == "part_v2":
+        r = score_part_v2(gt, Path(step),
+                          orientation=_verify_field(task, "orientation", "pinned"),
+                          pose_mode=_verify_field(task, "pose_mode", "expert-fit"),
+                          scale=_verify_field(task, "scale", "free"))
+        return {**out, **r}
     # The deviation block (the surface distance in mm) is recorded beside the
     # score as a diagnostic. `scale` is the task's declaration of whether its input pins
     # an absolute size: T1's drawing is dimensioned ("fixed"), T3's views are
@@ -65,7 +74,7 @@ def score(case_dir: Path, step: Path, task=None) -> dict:
 
 
 def fmt(r: dict) -> str:
-    if r.get("metric") == "part_v1":
+    if r.get("metric") in ("part_v1", "part_v2"):
         from envs.common.part_metric import fmt as _fmt
         return _fmt(r)
     return f"IoU={r['iou']:.4f}"

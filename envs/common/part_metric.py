@@ -69,6 +69,8 @@ from envs.geom.meshguard import tessellate as _guarded_tessellate
 
 from envs.geom.oom import OOM_ERRORS
 
+from .iso2768 import ISO_2768, general_tolerance, general_tolerances  # noqa: F401  (re-exported)
+
 # ----------------------------------------------------------------- constants --
 GRID = 128                   # voxel grid per axis (64 until 2026-09-22)
 N_SAMPLES = 20000            # surface samples per shape (surf_f1)
@@ -146,6 +148,24 @@ DEV_SAMPLES = 20000                # area-weighted samples per side
 DEV_TOLERANCES_MM = (0.05, 0.1, 0.3, 1.0)
 DEVIATION_VERSION = "dev-v1 2026-11-22 (point-to-surface mm; box centres; the iou rotation)"
 SCALES = ("fixed", "free")         # envs.tasks.SCALES: whether absolute size is charged
+
+# part_v2 (docs/METRICS.md "part_v2"): part_v1's two-term form with the voxel
+# IoU replaced by the deviation in millimetres. Nothing declares it yet; T1 and
+# T3 records carry it as a column, so a release that switches to it knows what
+# it does to every case first.
+#   dev_term = the mean, over the four ISO 2768-1 general-tolerance classes
+#              (f fine, m medium, c coarse, v very coarse), of the deviation F1
+#              at that class's tolerance for the reference's longest extent,
+#              each chance-corrected as iou_term is: against the best F1 the
+#              reference's own enclosing box, sphere and cylinder reach at that
+#              tolerance, so a submitted box earns 0 at every class. One class
+#              alone gives a near miss nothing over a box on a plain part (two
+#              holes 1 mm out of place on a drilled plate score as no holes);
+#              the four classes give it the coarse ones.
+PART_V2_WEIGHTS = {"dev_term": 0.8, "topology": 0.2}
+PART_V2_VERSION = ("part-v2 2026-11-26 (0.8 dev_term + 0.2 topology; dev_term = mean over ISO 2768-1 classes "
+                   "f, m, c, v of the deviation F1 at that class's general tolerance for the reference's size, "
+                   "each chance-corrected against its box, sphere and cylinder)")
 
 # The pixel term's camera set: the eye sits at LOOKAT + CAMERA_DISTANCE * front
 # with CAMERA_DISTANCE = -0.9, as bench_views._render_one_view computes it.
@@ -921,6 +941,29 @@ def surface_f1(cand_pts: np.ndarray, ref_pts: np.ndarray, tau: float = TAU_SURF)
 
 
 # -------------------------------------------------------------- deviation ----
+def primitive_meshes(V: np.ndarray) -> dict:
+    """The reference's enclosing box, sphere and cylinder as meshes, in the
+    frame of `V` (part_v1's primitives, as solids: box = AABB; sphere = bbox
+    centre, radius to the farthest vertex; cylinder = the tightest of the
+    three axis-aligned candidates by volume)."""
+    import cadquery as cq
+    mn, mx = V.min(axis=0), V.max(axis=0)
+    c, ext = (mn + mx) / 2, mx - mn
+    solids = {"box": cq.Solid.makeBox(*map(float, ext), cq.Vector(*map(float, mn))),
+              "sphere": cq.Solid.makeSphere(float(np.linalg.norm(V - c, axis=1).max()), cq.Vector(*map(float, c)))}
+    best = None
+    for d in range(3):
+        o = [i for i in range(3) if i != d]
+        rad = float(np.linalg.norm(V[:, o] - c[o], axis=1).max())
+        vol = np.pi * rad * rad * float(ext[d])
+        if best is None or vol < best[0]:
+            axis = np.eye(3)[d]
+            best = (vol, cq.Solid.makeCylinder(rad, float(ext[d]), cq.Vector(*map(float, c - axis * ext[d] / 2)),
+                                               cq.Vector(*map(float, axis))))
+    solids["cylinder"] = best[1]
+    return {k: tessellate(v, DEV_DEFLECTION, DEV_ANGULAR) for k, v in solids.items()}
+
+
 def surface_deviation(ref_shape, cand_shape, *, rotation=None, scale: str = "fixed",
                       n: int = DEV_SAMPLES, tolerances=DEV_TOLERANCES_MM) -> dict:
     """How far the candidate's surface is from the reference's, in the
@@ -946,7 +989,11 @@ def surface_deviation(ref_shape, cand_shape, *, rotation=None, scale: str = "fix
     candidate samples near the reference surface; ``recall``: reference
     samples near the candidate surface), their F1, percentiles of the pooled
     distances, and both parts' box extents in mm after the pose and scale
-    above, axis by axis."""
+    above, axis by axis. ``classes`` are the ISO 2768-1 general tolerances for
+    the reference's longest extent (always among the tolerances; ``tau_mm`` is
+    class m); ``baseline`` the F1 at each of the reference's own box, sphere and
+    cylinder; ``class_terms`` the F1 at each, chance-corrected against the best
+    of those; ``dev_term`` their mean (part_v2's term)."""
     if scale not in SCALES:
         raise ValueError(f"scale must be one of {SCALES}, got {scale!r}")
     t0 = time.time()
@@ -967,6 +1014,16 @@ def surface_deviation(ref_shape, cand_shape, *, rotation=None, scale: str = "fix
                         DEV_ANGULAR * IDENT_REMESH_FACTOR)
     noise = distance_to_surface(ref_pts, vtk_surface(V2 - cr, surface_triangles(V2, T2)))
     d = np.concatenate([d_cand, d_ref])
+    classes = general_tolerances(sr)
+    tolerances = sorted(set(float(t) for t in tolerances) | set(classes.values()))
+    baseline: dict = {}
+    for name, (Vp, Tp) in primitive_meshes(R0).items():
+        Tp = surface_triangles(Vp, Tp)
+        dp = distance_to_surface(sample_surface(Vp, Tp, n, SEED), ref_surf)
+        dr = distance_to_surface(ref_pts, vtk_surface(Vp, Tp))
+        for cls, tol in classes.items():
+            pp, pr = float((dp < tol).mean()), float((dr < tol).mean())
+            baseline.setdefault(cls, {})[name] = 0.0 if pp + pr == 0 else 2 * pp * pr / (pp + pr)
     out = {"version": DEVIATION_VERSION, "scale": scale, "scale_factor": float(k),
            "rotation": None if rotation is None else np.asarray(rotation).astype(int).tolist(),
            "n_samples": int(n), "tolerances_mm": [float(t) for t in tolerances],
@@ -983,7 +1040,11 @@ def surface_deviation(ref_shape, cand_shape, *, rotation=None, scale: str = "fix
                 "extents_mm_reference": [round(float(x), 4) for x in ext_r],
                 "extents_mm_submission": [round(float(x), 4) for x in ext_c],
                 "extent_ratio": [round(float(c / r), 6) if r > 0 else None for c, r in zip(ext_c, ext_r)],
+                "classes": classes, "tau_mm": classes["m"], "baseline": baseline,
+                "class_terms": {c: normalise_iou(out["f1"][f"{t:g}"], max(baseline[c].values()))
+                                for c, t in classes.items()},
                 "seconds": round(time.time() - t0, 2)})
+    out["dev_term"] = float(np.mean(list(out["class_terms"].values())))
     return out
 
 
@@ -1305,6 +1366,10 @@ def score_part_v1(gt_step, sub_step, *, orientation: str,
         except Exception as exc:                                       # noqa: BLE001
             rec["deviation"] = None
             rec["deviation_error"] = f"{type(exc).__name__}: {exc}"
+        dev = rec.get("deviation") or {}
+        v2, cov = fuse({"dev_term": dev.get("dev_term"), "topology": rec.get("topology")}, PART_V2_WEIGHTS)
+        rec.update(part_v2=clip01(v2), part_v2_coverage=cov, part_v2_weights=dict(PART_V2_WEIGHTS),
+                   part_v2_version=PART_V2_VERSION)
         rec["seconds"] = round(time.time() - t0, 2)
         return rec
 
@@ -1560,11 +1625,36 @@ def score_part_v1(gt_step, sub_step, *, orientation: str,
     return _with_deviation(out)
 
 
+def score_part_v2(gt_step, sub_step, *, orientation: str, pose_mode: str = DEFAULT_POSE_MODE,
+                  scale: str = "fixed", n_samples: int = N_SAMPLES) -> dict:
+    """part_v2 for one (reference, candidate) pair: the part_v1 record with its
+    deviation block, `score` = part_v2 and `part_v1` = part_v1's score. Same
+    arguments and failure semantics as score_part_v1; a candidate that fails
+    the solid gate scores 0 here too. ``scale`` is the task's declaration
+    (fixed: absolute size charged)."""
+    r = score_part_v1(gt_step, sub_step, orientation=orientation, pose_mode=pose_mode, n_samples=n_samples,
+                      deviation=True, scale=scale)
+    r["part_v1"] = r.get("score", 0.0)
+    r["metric"] = "part_v2"
+    if "part_v2" not in r:                     # the solid gate returned before the deviation: every term 0
+        r.update(part_v2=0.0, part_v2_coverage=1.0, part_v2_weights=dict(PART_V2_WEIGHTS),
+                 part_v2_version=PART_V2_VERSION)
+    r["score"] = r["part_v2"]
+    return r
+
+
 def fmt(r: dict) -> str:
     """One line for a terminal."""
+    nan = float("nan")
+    if r.get("metric") == "part_v2":
+        d = r.get("deviation") or {}
+        w = r.get("part_v2_weights", PART_V2_WEIGHTS)
+        return (f"part_v2={r.get('score', 0.0):.4f} = {w['dev_term']:.2f}*dev_term {d.get('dev_term', nan):.4f}"
+                f" (ISO 2768 f/m/c/v {'/'.join(f'{t:g}' for t in (d.get('classes') or {}).values())} mm)"
+                f" + {w['topology']:.2f}*topology {r.get('topology') if r.get('topology') is not None else nan:.4f}"
+                f"  | part_v1={r.get('part_v1', nan):.4f}")
     key = "iou24" if "iou24" in r else "iou_pinned"
     w = r.get("weights", WEIGHTS)
-    nan = float("nan")
     s = (f"part_v1={r.get('score', 0.0):.4f} = {w['iou_term']:.2f}*iou_term {r.get('iou_term', nan):.4f}"
          f" ({key} {r.get(key, nan):.4f} / baseline {r.get('baseline', nan):.4f})"
          f" + {w['topology']:.2f}*topology {r.get('topology', nan) if r.get('topology') is not None else nan:.4f}"
@@ -1574,7 +1664,7 @@ def fmt(r: dict) -> str:
     d = r.get("deviation")
     if d:
         s += (f"  | deviation ({d['scale']} scale) F1@0.1mm {d['f1']['0.1']:.3f}"
-              f" p95 {d['p95_mm']:.2f} mm max {d['max_mm']:.2f} mm")
+              f" p95 {d['p95_mm']:.2f} mm max {d['max_mm']:.2f} mm | part_v2 {r.get('part_v2', nan):.4f}")
     if "iou" in r:
         s += f"  | legacy iou={r['iou']:.4f}"
     return s

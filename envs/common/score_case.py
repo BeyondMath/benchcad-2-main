@@ -118,7 +118,7 @@ def score_case(case_dir: Path, step: Path, mode: str | None = None) -> dict:
 
 
 def fmt(r: dict) -> str:
-    if r.get("metric") == "part_v1":
+    if r.get("metric") in ("part_v1", "part_v2"):
         from envs.verifiers.part import fmt as _fmt
         return _fmt(r)
     from envs.verifiers.assembly import fmt as _fmt

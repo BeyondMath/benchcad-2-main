@@ -18,12 +18,15 @@ REPO = Path(__file__).resolve().parents[1]
 #   legacy         raw 64^3 voxel IoU (parts) / orientation-aware IoU + hit + rubric (assemblies)
 #   asm_v1         per-part-type leave-one-TYPE-out IoU gain, normalised by (1 - baseline) (T2, change 24)
 #   part_v1        0.8 iou_term + 0.2 topology (T1 / T3; 0.5/0.3/0.2 with surf_f1 + pix_fg until 2026-09-22)
+#   part_v2        0.8 dev_term + 0.2 topology: the deviation F1 in mm at the four ISO 2768-1
+#                  general-tolerance classes, chance-corrected (part_metric.score_part_v2). Declared by no task yet;
+#                  T1 / T3 records carry it as a column.
 #   part_x_asm_v1  avg_part x asm_v1: the per-instance part_v1 inside the aligned
 #                  assembly, averaged per part type, times asm_v1 (T4 / T5)
 #   ecad_v2        the terminal-net graph metric S_C * S_T * S_N * P_short * P_open (T6)
 # Every headline is in [0, 1]. Omitted means legacy. A name outside this tuple
 # fails tools/check_tasks.py -- a misspelled metric must not silently score as legacy.
-METRICS = ("legacy", "asm_v1", "part_v1", "part_x_asm_v1", "ecad_v2")
+METRICS = ("legacy", "asm_v1", "part_v1", "part_v2", "part_x_asm_v1", "ecad_v2")
 DEFAULT_METRIC = "legacy"
 # How part_v1 poses the candidate for surf_f1 / pix_fg (docs/METRICS.md, "Pose").
 # Read by the part verifier (T1 / T3) and by the per-instance part_v1 inside

@@ -12,6 +12,10 @@ Synthetic geometry only (a drilled plate built here, and the T1 / T3 fixtures).
   failure       a deviation that cannot be computed is None with its reason; the score
                 does not move
   scope         off by default, so assemblies (avg_part) are untouched; frame=own only
+  part_v2       0.8 dev_term + 0.2 topology: the reference scores 1.0, a bounding box
+                earns nothing on dev_term, size is charged where pinned, an unusable
+                candidate scores 0, the declared verifier dispatches it, and part_v1
+                records carry it as a column
 """
 from __future__ import annotations
 
@@ -25,7 +29,7 @@ sys.path.insert(0, str(REPO))
 
 from envs import tasks as T                                          # noqa: E402
 from envs.common import part_metric as pm                            # noqa: E402
-from envs.common.score_case import fmt, score_case                   # noqa: E402
+from envs.common.score_case import fmt, load_task, score_case        # noqa: E402
 
 FX = REPO / "tests/fixtures"
 SYNTH_T1 = FX / "t1/case1"
@@ -143,3 +147,78 @@ def test_scope(plates):
     with pytest.raises(ValueError, match="scale"):
         pm.score_part_v1(plates["ref"], plates["ref"], orientation="free", pose_mode="iou24_aligned",
                          deviation=True, scale="absolute")
+
+
+# ---------------------------------------------------------------- part_v2 ----
+def test_general_tolerances_are_iso_2768_1():
+    sizes = (2, 6, 6.1, 30, 31, 120, 121, 400, 401, 1000, 1500, 3000, 5000)
+    assert [pm.general_tolerance(x) for x in sizes] == [0.1, 0.1, 0.2, 0.2, 0.3, 0.3, 0.5, 0.5, 0.8, 0.8, 1.2, 2.0, 2.0]
+    assert pm.general_tolerances(40) == {"f": 0.15, "m": 0.3, "c": 0.8, "v": 1.5}
+    assert set(pm.general_tolerances(2)) == {"f", "m", "c"} and set(pm.general_tolerances(3000)) == {"m", "c", "v"}
+
+
+def _declared_v2(case, scale):
+    v = dict(load_task(case)["verify"])
+    v.update(metric="part_v2", scale=scale)
+    return {"verify": v}
+
+
+@pytest.mark.parametrize("case,scale", [(SYNTH_T1, "fixed"), (SYNTH_T3, "free")], ids=["t1", "t3"])
+def test_part_v2_reference_scores_one(case, scale):
+    """Through the part verifier with part_v2 declared: score 1.0, part_v1
+    kept beside it, and the tolerance is the ISO 2768-m band for the
+    reference's size (40 mm: 0.3 mm)."""
+    from envs.verifiers.part import score
+    r = score(case, case / "gt/gt.step", _declared_v2(case, scale))
+    assert r["metric"] == "part_v2" and r["score"] == r["part_v2"] == 1.0, fmt(r)
+    assert r["part_v1"] == pytest.approx(1.0, abs=1e-3) and r["deviation"]["classes"] == pm.general_tolerances(40.0)
+    assert "part_v2=1.0000" in fmt(r) and "part_v1=" in fmt(r)
+
+
+def test_part_v1_records_carry_part_v2():
+    r = score_case(SYNTH_T1, SYNTH_T1 / "gt/gt.step")
+    assert r["metric"] == "part_v1" and r["part_v2"] == 1.0 and r["part_v2_version"] == pm.PART_V2_VERSION
+
+
+def test_part_v2_bounding_box_earns_nothing(tmp_path):
+    """The chance correction: the reference's own box is the best of its three
+    primitives here, so a submitted box earns exactly 0 on dev_term and
+    part_v2 is whatever topology gives it."""
+    import cadquery as cq
+    ref = pm.load_shape(SYNTH_T1 / "gt/gt.step")
+    b = ref.BoundingBox()
+    box = _export(cq.Workplane("XY").box(b.xlen, b.ylen, b.zlen).val().translate(
+        ((b.xmin + b.xmax) / 2, (b.ymin + b.ymax) / 2, (b.zmin + b.zmax) / 2)), tmp_path / "box.step")
+    r = pm.score_part_v2(SYNTH_T1 / "gt/gt.step", box, orientation="free", pose_mode="iou24_aligned")
+    d = r["deviation"]
+    assert d["baseline"]["m"]["box"] > 0.5                          # a box shares much of a block's surface
+    assert d["class_terms"] == {c: 0.0 for c in d["classes"]}, d["class_terms"]
+    assert d["dev_term"] == 0.0 and r["score"] == pytest.approx(0.2 * r["topology"]), r["score"]
+
+
+def test_part_v2_charges_size_where_pinned(plates):
+    fixed = pm.score_part_v2(plates["ref"], plates["small"], orientation="free", pose_mode="iou24_aligned",
+                             scale="fixed")
+    assert fixed["part_v1"] == pytest.approx(1.0, abs=1e-3)
+    assert fixed["deviation"]["dev_term"] == 0.0 and fixed["score"] == pytest.approx(0.2)
+    free = pm.score_part_v2(plates["ref"], plates["small"], orientation="pinned", pose_mode="expert-fit",
+                            scale="free")
+    assert free["score"] == 1.0
+
+
+def test_part_v2_near_miss_earns_the_coarse_classes(plates):
+    """Two holes 1 mm out of place on a 60 mm drilled plate: at the fine
+    (0.15 mm) and medium (0.3 mm) tolerances nothing beats the plate's own
+    box, which matches all but the holes; at very coarse (1.5 mm) the holes
+    are in place. The near miss scores above a plate with no holes at all."""
+    r = pm.score_part_v2(plates["ref"], plates["holes_1mm"], orientation="free", pose_mode="iou24_aligned")
+    t = r["deviation"]["class_terms"]
+    assert t["f"] == 0.0 and t["m"] == 0.0 and t["v"] > 0.5, t
+    assert 0.2 < r["score"] < 1.0, r["score"]
+
+
+def test_part_v2_unusable_candidate_scores_zero(tmp_path):
+    bad = tmp_path / "bad.step"
+    bad.write_text("not a step file\n")
+    r = pm.score_part_v2(SYNTH_T1 / "gt/gt.step", bad, orientation="free", pose_mode="iou24_aligned")
+    assert r["metric"] == "part_v2" and r["score"] == 0.0 and "unusable" in r["error"]

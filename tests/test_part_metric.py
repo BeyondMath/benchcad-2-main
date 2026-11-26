@@ -102,7 +102,7 @@ def test_declared_not_sniffed():
     for tid in ("t2_realparts2assembly", "t4_parts2assembly", "t5_drawings2assembly", "t6_pcb2schematic"):
         assert T.load(tid).metric != "part_v1", tid
     assert T.load("t4_parts2assembly").pose_mode == "expert-fit" and T.load("t5_drawings2assembly").pose_mode == "iou24_aligned"
-    assert set(T.METRICS) == {"legacy", "asm_v1", "part_v1", "part_x_asm_v1", "ecad_v2"} and set(T.POSE_MODES) == {"expert-fit", "iou24_aligned"}
+    assert set(T.METRICS) == {"legacy", "asm_v1", "part_v1", "part_v2", "part_x_asm_v1", "ecad_v2"} and set(T.POSE_MODES) == {"expert-fit", "iou24_aligned"}
     # The scope of avg_part's mean over part types is declared the same way:
     # T5 averages the modelled types only (16 of its 21 types are supplied),
     # everything else averages over all of them (docs/METRICS.md).
@@ -118,7 +118,7 @@ def test_legacy_dispatch_keeps_old_result_shape(tmp_path):
     r = score(SYNTH_T3, SYNTH_T3 / "gt/gt.step", {"verify": {"orientation": "pinned"}})
     assert set(r) == {"iou", "gt_sha256", "gt_hash_source"} and abs(r["iou"] - 1.0) < 1e-4
     with pytest.raises(ValueError):
-        score(SYNTH_T3, SYNTH_T3 / "gt/gt.step", {"verify": {"metric": "part_v2"}})
+        score(SYNTH_T3, SYNTH_T3 / "gt/gt.step", {"verify": {"metric": "part_v9"}})   # no such metric
 
 
 # ----------------------------------------------------------------- oracle ----

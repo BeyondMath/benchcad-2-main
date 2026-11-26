@@ -6,7 +6,7 @@ Every task declares its headline metric in `envs/<env>/task.toml`:
 [verify]
 entry = "envs.verifiers.part:score"
 orientation = "free"          # free | pinned
-metric = "part_v1"            # part_v1 | asm_v1 | part_x_asm_v1 | ecad_v2
+metric = "part_v1"            # part_v1 | part_v2 | asm_v1 | part_x_asm_v1 | ecad_v2
 pose_mode = "iou24_aligned"   # expert-fit | iou24_aligned (part_v1 only)
 avg_part_types = "all"        # all | modelled (assembly tasks: which types avg_part averages)
 scale = "fixed"               # fixed | free (assembly tasks: whether absolute size is charged)
@@ -20,6 +20,7 @@ layout the task asks for, scores exactly 1.0 (`tests/test_oracle_exactness.py`).
 | T1 drawing → part | `part_v1` | free | `0.8 iou24_norm + 0.2 topology` |
 | T2 parts + sheet → assembly | `asm_v1` | free | leave-one-type-out IoU gain |
 | T3 views → part | `part_v1` | pinned | `0.8 iou_norm + 0.2 topology` |
+| (T1, T3 column) | `part_v2` | as the task | `0.8 dev_term + 0.2 topology`, declared by no task yet |
 | T4 views → parts + assembly | `avg_part × asm_v1` | pinned | scale free |
 | T5 drawings + parts → assembly | `avg_part × asm_v1` | free | `avg_part` over the modelled types only |
 | T6 board → schematic | `ecad_v2` | — | graph match (`envs/t6_pcb2schematic/TASK.md`; position mode: `TASK_position.md`; scoring change: `docs/T6_SCORING.md`) |
@@ -107,37 +108,63 @@ scaled by the ratio of the two longest extents. 20,000 area-weighted samples
 of each mesh are measured to the other's triangles (VTK, exact
 point-to-triangle), never to the other's samples: two independent samples sit
 about half their spacing apart on a perfect copy. The block reports, for
-τ = 0.05, 0.1, 0.3 and 1 mm, the share of submitted samples within τ of the
-reference surface (`precision`), the converse (`recall`) and their F1; the
-50th, 95th and 99th percentiles and the maximum of all the distances; the
-same 95th percentile for the reference against a re-meshing of itself
-(`remesh_p95_mm`, the floor under every other number); and both parts' box
-extents in mm, axis by axis, with their ratio. Why it exists: every term above
-normalises each shape on its own box, so a uniformly scaled part scores 1.0,
-and one 1/128 cell is about 1 mm on a 120 mm part. Measured on a 120 x 80 x 20
-mm bracket (`tools/part_sensitivity.py`):
+τ = 0.05, 0.1, 0.3 and 1 mm and the four ISO 2768-1 general tolerances for the
+reference's size, the share of submitted samples within τ of the reference
+surface (`precision`), the converse (`recall`) and their F1; the 50th, 95th
+and 99th percentiles and the maximum of all the distances; the same 95th
+percentile for the reference against a re-meshing of itself (`remesh_p95_mm`,
+the floor under every other number); both parts' box extents in mm, axis by
+axis, with their ratio; and part_v2's `dev_term` (below). Why it exists: every
+term above normalises each shape on its own box, so a uniformly scaled part
+scores 1.0, and one 1/128 cell is about 1 mm on a 120 mm part.
 
-| error | part_v1 | deviation F1 at 0.1 mm | p95 mm | max mm |
-|---|---|---|---|---|
-| exact copy | 1.000 | 1.000 | 0.00 | 0.00 |
-| whole part 5% oversize | 1.000 | 0.012 | 3.00 | 3.57 |
-| whole part 10% undersize | 1.000 | 0.008 | 6.00 | 7.15 |
-| fillets and chamfers left off | 0.975 | 0.969 | 0.00 | 1.45 |
-| bore 20 -> 22 mm | 0.948 | 0.955 | 0.00 | 1.00 |
-| pocket 8 -> 6 mm deep | 0.915 | 0.957 | 0.00 | 2.00 |
-| 4 bolt holes 8.5 -> 10.5 mm | 0.911 | 0.918 | 1.00 | 1.00 |
-| one bolt hole missing | 0.911 | 0.988 | 0.00 | 9.97 |
-| 4 bolt holes 2 mm out of position | 0.901 | 0.928 | 0.82 | 2.00 |
-| slot missing | 0.856 | 0.977 | 0.00 | 9.98 |
-| all 4 bolt holes missing | 0.694 | 0.957 | 0.00 | 9.97 |
-| plate 20 -> 18 mm thick | 0.291 | 0.391 | 1.00 | 1.00 |
+**part_v2** (declared by no task yet; every T1 and T3 record carries it as the
+column `part_v2`, and a task can declare `metric = "part_v2"`):
 
-Every part but the exact copy has a maximum deviation of 1 mm or more, so
-none would pass at a 0.3 mm tolerance; part_v1 gives the oversize and
-undersize parts 1.0. The F1 is a share of surface: a missing hole is a
-small area, so it moves the F1 little and the maximum a lot. Box-centre
-alignment splits a thickness error between the two faces (the 18 mm plate
-reads 1 mm on each).
+```
+part_v2  = 0.8 · dev_term + 0.2 · topology
+dev_term = mean over the ISO 2768-1 classes f, m, c, v of
+           clip((F1(τ_class) − x0(τ_class)) / (1 − x0(τ_class)), 0, 1)
+```
+
+part_v1's form, with the voxel IoU replaced by the deviation. τ_class is the
+ISO 2768-1 general tolerance of that class (fine, medium, coarse, very
+coarse) for the reference's longest extent: the tolerance a drawing applies
+where it states none (30 to 120 mm: 0.15, 0.3, 0.8, 1.5 mm). F1(τ) is the
+deviation F1 at τ, and x0(τ) the best F1 at τ of the reference's own
+enclosing box, sphere and tightest axis-aligned cylinder (part_v1's
+primitives, as solids), so a submitted box earns 0 at every class, as it does
+on iou_term. One class alone would give a near miss nothing over a box on a
+plain part (two holes 1 mm out of place on a drilled plate score as no holes);
+the four classes give it the coarse ones. Size is charged where the task
+declares `scale = "fixed"`. Measured on a 120 x 80 x 20 mm bracket, scored as
+T1 scores it (`tools/part_sensitivity.py`; classes f / m / c / v = 0.15 / 0.3 /
+0.8 / 1.5 mm):
+
+| error | part_v1 | deviation F1 at 0.3 mm | p95 mm | max mm | class terms f / m / c / v | part_v2 |
+|---|---|---|---|---|---|---|
+| exact copy | 1.000 | 1.000 | 0.00 | 0.00 | 1.00 / 1.00 / 1.00 / 1.00 | 1.000 |
+| whole part 5% oversize | 1.000 | 0.076 | 3.00 | 3.57 | 0.00 / 0.00 / 0.00 / 0.00 | 0.200 |
+| whole part 10% undersize | 1.000 | 0.058 | 6.00 | 7.15 | 0.00 / 0.00 / 0.00 / 0.00 | 0.200 |
+| fillets and chamfers left off | 0.975 | 0.980 | 0.00 | 1.45 | 0.85 / 0.89 / 0.99 / 1.00 | 0.944 |
+| bore 20 -> 22 mm | 0.948 | 0.956 | 0.00 | 1.00 | 0.76 / 0.74 / 0.71 / 1.00 | 0.843 |
+| pocket 8 -> 6 mm deep | 0.915 | 0.959 | 0.00 | 2.00 | 0.77 / 0.76 / 0.73 / 0.72 | 0.798 |
+| 4 bolt holes 8.5 -> 10.5 mm | 0.911 | 0.920 | 1.00 | 1.00 | 0.56 / 0.54 / 0.49 / 1.00 | 0.718 |
+| one bolt hole missing | 0.911 | 0.989 | 0.00 | 9.97 | 0.94 / 0.94 / 0.93 / 0.93 | 0.894 |
+| 4 bolt holes 2 mm out of position | 0.901 | 0.934 | 0.83 | 2.00 | 0.62 / 0.62 / 0.66 / 0.79 | 0.737 |
+| slot missing | 0.856 | 0.978 | 0.00 | 9.98 | 0.88 / 0.88 / 0.87 / 0.87 | 0.845 |
+| all 4 bolt holes missing | 0.694 | 0.959 | 0.00 | 9.97 | 0.77 / 0.77 / 0.74 / 0.75 | 0.643 |
+| plate 20 -> 18 mm thick | 0.291 | 0.402 | 1.00 | 1.00 | 0.00 / 0.00 / 0.00 / 1.00 | 0.400 |
+| bounding box (the dumb answer) | 0.004 | 0.826 | 7.01 | 10.00 | 0.00 / 0.00 / 0.00 / 0.00 | 0.004 |
+
+part_v2 charges size (the oversize and undersize parts keep only topology) and
+charges a 1 to 2 mm feature error two to four times what part_v1 does. It does
+not make the response follow engineering consequence: a missing hole is a
+small share of the surface and still costs little, and a thickness error puts
+whole faces out of tolerance. Box-centre alignment splits a thickness error
+between the two faces (the 18 mm plate reads 1 mm on each). Scoring each
+characteristic against the drawing's own tolerances needs reference data the
+cases do not carry.
 
 **pix_fg** (retired 2026-09-22; the function stays in `part_metric`). Render both meshes from the fixed camera set (1,1,1), (−1,−1,−1),
 (−1,1,−1), (1,−1,1) at 256 px each into one 2×2 composite, the part on a
@@ -252,6 +279,7 @@ A position-mode T6 mean covers the boards that carry a spatial reference; a boar
 "solid-gate-v2 2026-09-24"` (v1 2026-09-11; v2 adds the MAX_TRIANGLES gate), `VOXEL_VERSION = "voxel-v2 2026-09-22 (128^3;
 asm_v1 gate 0.1 %)"`; every result record carries them. voxel-v1 (64³ for
 `iou_term` and asm_v1, gate 0.2 %) scores are not comparable with voxel-v2. A change to
-any term or weight bumps the tag. The `deviation` block carries its own,
+any term or weight bumps the tag. part_v2 carries `PART_V2_VERSION` and its
+weights in every record that has it. The `deviation` block carries its own,
 `DEVIATION_VERSION = "dev-v1 2026-11-22 (point-to-surface mm; box centres; the
 iou rotation)"`; it is not a term, so it moves no score.
